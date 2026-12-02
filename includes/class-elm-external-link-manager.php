@@ -98,10 +98,7 @@ final class ELM_External_Link_Manager {
         $open_new_tab = (bool) get_option( $this->target_blank_option, 1 );
         $add_nofollow = (bool) get_option( $this->nofollow_option, 1 );
 
-        // A PRO author's posts keep target/noopener (security) but not
-        // nofollow (SEO). The check is per post author and runs at render
-        // time, so an expired subscription restores nofollow by itself.
-        $suppress_nofollow = class_exists( 'ELM_Pro' ) && ELM_Pro::should_suppress_nofollow();
+        // The option is the default; the filter below decides per link.
 
         $processor = new WP_HTML_Tag_Processor( $content );
 
@@ -123,6 +120,17 @@ final class ELM_External_Link_Manager {
                 continue;
             }
 
+            // Per link, and only here: earlier the caller has no href or host
+            // to judge by. Another plugin can answer by author, by post or by
+            // destination without this one knowing anything about PRO.
+            $no_follow_this = (bool) apply_filters(
+                'elm_link_nofollow',
+                $add_nofollow,
+                $href,
+                $link_host,
+                get_the_ID()
+            );
+
             $existing_target = $processor->get_attribute( 'target' );
             $opens_new_tab   = $open_new_tab
                 || ( is_string( $existing_target ) && '_blank' === strtolower( trim( $existing_target ) ) );
@@ -133,7 +141,7 @@ final class ELM_External_Link_Manager {
 
             $rel_tokens = [];
 
-            if ( $add_nofollow && ! $suppress_nofollow ) {
+            if ( $no_follow_this ) {
                 $rel_tokens[] = 'nofollow';
             }
 
@@ -145,9 +153,13 @@ final class ELM_External_Link_Manager {
                 $rel_tokens[] = 'noopener';
             }
 
+            $rel_tokens = (array) apply_filters( 'elm_link_rel_tokens', $rel_tokens, $href, $link_host, get_the_ID() );
+
             if ( [] !== $rel_tokens ) {
                 $this->add_rel_tokens( $processor, $rel_tokens );
             }
+
+            do_action( 'elm_external_link_processed', $href, $link_host, $rel_tokens, get_the_ID() );
         }
 
         return $processor->get_updated_html();

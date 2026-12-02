@@ -125,86 +125,36 @@ define( 'ELM_GITHUB_TOKEN', 'github_pat_...' );
 с областью `public_repo`. Токен отправляется только на домены GitHub и нигде
 не выводится в интерфейсе.
 
-## Интеграция с темой WPCommunity
+## Хуки для других плагинов
 
-Дополнительные возможности включаются только тогда, когда активна тема
-WPCommunity (`get_template() === 'wpcommunity'`, дочерние темы тоже
-подходят). На любой другой теме плагин работает как раньше, а вкладка
-PRO-пользователей отсутствует.
+Кому не нужен `nofollow`, решает не этот плагин: значение опции — только
+ответ по умолчанию, а каждая ссылка спрашивается фильтром `elm_link_nofollow`.
+Тема, подписки и PRO-статус живут в другом месте; этот плагин их не знает.
 
-- **PRO-авторы.** Если у автора записи активна платная подписка PRO, внешние
-  ссылки в его записях не получают `rel="nofollow"`. `target="_blank"` и
-  `rel="noopener"` остаются: это безопасность, а не SEO.
-- **Проверка при рендере.** Статус проверяется в момент вывода записи, а не
-  сохраняется в контенте. Когда подписка заканчивается, `nofollow`
-  возвращается во всех статьях автора автоматически — без фоновых задач,
-  переиндексации и повторного сохранения записей.
-- **Один автор.** WordPress хранит одного автора записи — `post_author`.
-  Политика принадлежит владельцу контента, а не тому, кто отредактировал
-  запись, и не зрителю. Если автор удалён или `post_author` равен 0, работает
-  обычное поведение: `nofollow` остаётся. Co-Authors Plus намеренно не
-  поддерживается: без явной поддержки такая запись получает `nofollow`.
-- **Вкладка «PRO-пользователи»** (только на теме WPCommunity и только для
-  `manage_options`) показывает активных PRO-пользователей: имя со ссылкой на
-  профиль, дату окончания подписки и число опубликованных записей. E-mail не
-  выводится. По 20 пользователей на страницу, алфавитный порядок. Список
-  кэшируется на пять минут и обновляется автоматически при открытии вкладки,
-  когда кэш устарел. Под таблицей выводится источник данных (`membership`,
-  `missing`, `error`, `container_id` или `theme_version`) для диагностики.
-- **Проверка статуса.** В официальной документации WPCommunity нет хука,
-  который сообщает статус подписки пользователя: публично документированы
-  только `wpcommunity/membership/badge`,
-  `wpcommunity/membership/is_post_accessible` и
-  `wpcommunity/user_subscription/prepare_query`. Поэтому интеграция использует
-  внутренний сервис темы `Membership` — это приватный API, а не публичный
-  контракт. Он проверен с темой **1.6.0** (константа
-  `ELM_Pro::TESTED_THEME_VERSION`); если версия активной родительской темы
-  отличается, плагин продолжает работать, но показывает предупреждение, что
-  версия не проверялась и статус PRO может быть недоступен.
-- **Что проверять после обновления темы:** `src/Membership.php` (методы
-  `is_member()`, `get_expired_date()`), `src/functions.php` (функция
-  `theme_container()` в namespace `WPShop\WPCommunity`), а также
-  `vendor/wpshop/container`: контейнер ищет идентификаторы по точной строке,
-  поэтому `Membership::class` передаётся без ведущего `\`. Плагин не читает
-  user meta `expired` и опции темы. Если тема, класс или контейнер недоступны,
-  а также при любой ошибке считается, что PRO нет (fail closed): `nofollow`
-  остаётся. Результат можно переопределить фильтром `elm_user_is_pro`; без
-  темы WPCommunity фильтр не вызывается — дополнительный функционал выключен.
+```php
+add_filter( 'elm_link_nofollow', function ( bool $nofollow, string $href, string $host, int $post_id ): bool {
+    // Снять nofollow со всех внешних ссылок автора записи.
+    return get_post_field( 'post_author', $post_id ) === 42 ? false : $nofollow;
+}, 10, 4 );
 
-  Контракт фильтра:
+// Полный список rel: можно убрать noopener, добавить sponsored или ugc.
+add_filter( 'elm_link_rel_tokens', function ( array $tokens, string $href, string $host, int $post_id ): array {
+    return array_values( array_diff( $tokens, [ 'nofollow' ] ) );
+}, 10, 4 );
 
-  ```php
-  apply_filters( 'elm_user_is_pro', bool $is_pro, int $user_id, string $source )
-  ```
+// Уведомление после обработки ссылки: аудит, логи, счётчики.
+add_action( 'elm_external_link_processed', function ( string $href, string $host, array $rel, int $post_id ): void {
+    // ...
+}, 10, 4 );
+```
 
-  `$is_pro` — встроенный результат после fail-closed проверки; `$user_id` —
-  автор записи, которая рендерится; `$source` — `membership`, `missing`,
-  `error`, `container_id`, `theme_version` или `filter`, только для
-  диагностики, на поведение не влияет.
-  Значение приводится к `bool`, исключение внутри callback-а перехватывается
-  и трактуется как `false` (сломанный фильтр не может снять `nofollow` на
-  всём сайте). Проверка выполняется один раз на пользователя за запрос.
+### Фильтры и действия
 
-  Примеры:
-
-  ```php
-  // 1. Другая система подписок вместо темы: WooCommerce Memberships.
-  add_filter( 'elm_user_is_pro', function ( bool $is_pro, int $user_id, string $source ): bool {
-      return function_exists( 'wc_memberships_is_user_active_member' )
-          && wc_memberships_is_user_active_member( $user_id, 'pro' );
-  }, 10, 3 );
-
-  // 2. Точечное исключение: подписка возвращена, но в теме ещё активна.
-  add_filter( 'elm_user_is_pro', function ( bool $is_pro, int $user_id, string $source ): bool {
-      return 42 === $user_id ? false : $is_pro;
-  }, 10, 3 );
-
-  // 3. Аварийное отключение поблажки, если тема сломалась.
-  add_filter( 'elm_user_is_pro', '__return_false' );
-  ```
-
-  В третьем примере `nofollow` остаётся у всех, включая активных PRO: это
-  безопасный откат к поведению без интеграции.
+| Хук | Аргументы | Назначение |
+| --- | --- | --- |
+| `elm_link_nofollow` | `bool $nofollow, string $href, string $host, int $post_id` | Добавлять ли `nofollow` этой ссылке |
+| `elm_link_rel_tokens` | `array $tokens, string $href, string $host, int $post_id` | Полный список токенов `rel` |
+| `elm_external_link_processed` | `string $href, string $host, array $rel, int $post_id` | Ссылка обработана |
 
 ## Лицензия
 
